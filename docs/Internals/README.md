@@ -21,10 +21,17 @@ Unknown teams, inaccessible teams, incomplete pagination, rate limiting, and une
 The action, across `action.yml` and the two Node programs it invokes — `dist/resolve-team-membership/index.js` (team membership resolution) then `dist/index.js` (the evaluator) — applies the following algorithm:
 
 ```text
-if frozen-teams is empty:
-    pass                                    # action.yml, before either Node program ever runs
+if frozen-teams is not set:                 # dist/prepare-frozen-teams/index.js ("Early checks")
+    read the frozen teams from DataDog/ci-checks
+    if they cannot be read or parsed:
+        warn and pass                       # fail open
+else:
+    the frozen teams are frozen-teams
 
-if a cached membership file matches this frozen-teams value:   # action.yml, restore step
+if there is no frozen team:
+    pass                                    # before the other Node programs ever run
+
+if a cached membership file matches these frozen teams:   # action.yml, restore step
     skip straight to "load and validate trusted repository configuration" below,
     unless this run is push/workflow_dispatch/schedule (those always resolve fresh)
 
@@ -49,13 +56,17 @@ if the PR author does not belong to a frozen team:
 fail with "Your team is frozen"
 ```
 
-Team-membership resolution now runs in its own step, unconditionally, before the evaluator even starts — see `docs/Internals/architecture.md`'s Architecture section. This means the bypass check (`shouldBypass` in `src/decision.ts`) can no longer save the team-membership API calls the way it once could when both lived in the same process: those calls always happen when `frozen-teams` is non-empty, bypass or not.
+Team-membership resolution now runs in its own step, unconditionally, before the evaluator even starts — see `docs/Internals/architecture.md`'s Architecture section. This means the bypass check (`shouldBypass` in `src/decision.ts`) can no longer save the team-membership API calls the way it once could when both lived in the same process: those calls always happen when there is a frozen team, bypass or not.
 
-The `frozen-teams`-empty short circuit is stricter than "skip participant resolution": it must skip **every** external call, including the Octo STS token exchange and the team-membership API calls, not just the evaluator's own calls. `action.yml` enforces this directly, before either Node program is ever invoked, via a `shell: python` step, "Early checks," that produces a `skip` output the Octo STS step and both `dist/resolve-team-membership/index.js` and `dist/index.js`'s steps are conditioned on:
+The "no frozen team" short circuit is stricter than "skip participant resolution": it must skip **every** external call, including the organization-scoped Octo STS token exchange and the team-membership API calls, not just the evaluator's own calls. `action.yml` enforces this directly, before the other Node programs are ever invoked, via the "Early checks" step (`dist/prepare-frozen-teams/index.js`), that produces a `skip` output the Octo STS step and both `dist/resolve-team-membership/index.js` and `dist/index.js`'s steps are conditioned on. `skip` is true when:
 
-`frozen-teams` is empty once blank lines are stripped. `inputs.frozen-teams != ''` alone isn't enough here, since a whitespace-only or newline-only value (e.g. `"\n \n"`) is also "no frozen teams" as far as `src/config.ts`'s own parsing would treat it, but isn't the literal `''` string — this step normalizes the same way `splitLines` in `src/config.ts` does before comparing. The `"not set"` sentinel default is deliberately **not** treated as empty here, so an omitted input still reaches `dist/resolve-team-membership/index.js` and fails closed there; because a failed step stops the job by default, `dist/index.js` never runs in that case either.
+- `frozen-teams` is set and empty once blank lines are stripped. `inputs.frozen-teams != ''` alone isn't enough here, since a whitespace-only or newline-only value (e.g. `"\n \n"`) is also "no frozen teams" as far as `src/config.ts`'s own parsing would treat it, but isn't the literal `''` string. This path makes zero external calls, DataDog/ci-checks included.
+- `frozen-teams` is not set (it keeps its `__frozen-teams-not-set__` sentinel default) and the list read from DataDog/ci-checks is empty (`[]`).
+- `frozen-teams` is not set and the list could not be read from DataDog/ci-checks (fail open, see "Failure policy" below).
 
-This means an empty (or whitespace-only) `frozen-teams` configuration makes zero external calls — no Octo STS exchange, no team-membership resolution, no evaluator invocation at all — while a satisfied bypass on an otherwise-frozen pull request still costs the Octo STS exchange and the team-membership resolution (both needed to fail closed on a malformed config before the evaluator's own `shouldBypass` check ever runs) before that check short-circuits participant resolution.
+A set `frozen-teams` is passed through as is, without validation: an invalid value still reaches `dist/resolve-team-membership/index.js` and fails closed there; because a failed step stops the job by default, `dist/index.js` never runs in that case either. The list read from DataDog/ci-checks, on the other hand, is validated by the "Early checks" step itself (a YAML list of `@org/team-slug` strings of the repository's organization), so that an invalid file fails open instead of failing closed later.
+
+This means an empty frozen-teams list makes no organization-scoped Octo STS exchange, no team-membership resolution and no evaluator invocation at all, while a satisfied bypass on an otherwise-frozen pull request still costs the Octo STS exchange and the team-membership resolution (both needed to fail closed on a malformed config before the evaluator's own `shouldBypass` check ever runs) before that check short-circuits participant resolution.
 
 The policy uses **any-match semantics** within `bypass-labels`: any one of the configured `bypass-labels` is enough to satisfy that mechanism. Across mechanisms, semantics are **all-match**: when both `bypass-labels` and `bypass-title-pattern` are configured, both must be satisfied — a bypass label alone, or a matching title alone, does not pass. A mechanism left unconfigured (empty) is treated as satisfied, so a single configured mechanism can bypass on its own. Only the pull request author is checked against frozen-team membership; it does not prevent a frozen engineer from asking a teammate to open the pull request or commit on their behalf — see the "Only the pull request author is checked" limitation in `docs/limitations.md`.
 
@@ -90,6 +101,15 @@ The action fails closed for:
 
 A temporary dependency failure may therefore block merging. This is intentional: inability to determine whether a participant is frozen must not silently authorize the merge. Operational bypasses should be explicit, limited, and auditable through the ruleset bypass process.
 
+The one exception is the list of frozen teams itself, when `frozen-teams` is not set and it is read from DataDog/ci-checks. The action **fails open** when it cannot get or parse that list:
+
+- The `team-freeze-guard.read-frozen-teams` token exchange fails (the step is `continue-on-error`).
+- The GitHub API call fails: outage, timeout (30 seconds), access denied.
+- The file is missing: the `code-freeze` branch was deleted, or the repository belongs to no guild with code freeze enabled (every repository of an enabled guild has a file, `[]` when nothing is frozen).
+- The file is not valid YAML, is not a list, or holds something else than `@org/team-slug` strings of the repository's organization.
+
+The check then passes, with a warning annotation and a job summary explaining that the freeze could not be evaluated. An outage of the incident process must not turn into a pull request freeze for the whole organization, and the cost is a missed freeze, made visible by the warning (see the "Consumption by repositories" and "Security considerations" sections of DataDog/ci-checks' `docs/code-freeze.md`). Once the list is read, everything else (organization token exchange, team membership resolution) still fails closed as above.
+
 ## Event coverage
 
 The workflow reacts to:
@@ -115,6 +135,6 @@ The optional cache warm-up workflow (see the README's "Caching team membership" 
 The action implementation is centrally maintained, but each repository owns:
 
 - Its `bypass-labels` and `bypass-title-pattern`.
-- Its list of frozen teams.
+- Its list of frozen teams, when it sets `frozen-teams`. Otherwise, the list is owned by the code freeze automation of DataDog/ci-checks.
 
 The CI-owning team should own reviews for the workflow files. Incident automation may update the frozen-team list, but those mutations should remain attributable and auditable through Git history.
