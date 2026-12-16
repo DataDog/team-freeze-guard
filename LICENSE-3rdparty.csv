@@ -20,3 +20,4 @@ json-with-bigint,https://github.com/Ivan-Korolenko/json-with-bigint,MIT,Copyrigh
 tunnel,https://github.com/koichik/node-tunnel,MIT,Copyright (c) 2012 Koichi Kobayashi
 undici,https://github.com/nodejs/undici,MIT,Copyright (c) Matteo Collina and Undici contributors
 universal-user-agent,https://github.com/gr2m/universal-user-agent,ISC,"Copyright (c) 2018-2021, Gregor Martynus (https://github.com/gr2m)"
+yaml,https://github.com/eemeli/yaml,ISC,Copyright Eemeli Aro <eemeli@gmail.com>

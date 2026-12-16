@@ -11,11 +11,15 @@ inputs:
     required: false
     default: ''
   frozen-teams:
-    description: 'Newline-delimited list of frozen GitHub team slugs (e.g. @org/team-slug). An empty list disables the freeze.'
-    required: true
-    # Intentionally invalid: a caller that forgets to pass this
-    # input must fail closed (ConfigError), not be silently treated the same
-    # as a caller who explicitly disables the freeze with frozen-teams: ''.
+    description: >-
+      Newline-delimited list of frozen GitHub team slugs (e.g. @org/team-slug). An empty list disables the freeze.
+      When not set, the list is read from the code-freeze branch of DataDog/ci-checks
+      (frozen_teams/<github.repository, lowercased>.yml), failing open if it cannot be read.
+    required: false
+    # Sentinel telling "not set" (read the list from DataDog/ci-checks) apart from
+    # an explicit frozen-teams: '' (freeze disabled). Also hardcoded as
+    # FROZEN_TEAMS_NOT_SET in src/prepare-frozen-teams.ts and in the condition of
+    # the ci-checks token exchange step below: keep all three in sync.
     default: '__frozen-teams-not-set__'
   frozen-message:
     description: 'Message used as the check failure reason and summary heading when a frozen team participates.'
@@ -25,30 +29,34 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    # frozen-teams is empty-like makes the outcome a foregone pass without needing any external call
-    - name: Early checks (skip when the freeze is disabled)
+    # Only when frozen-teams is not set: the list is then read from the private
+    # DataDog/ci-checks repository, which needs a token. A failed exchange must not
+    # fail the job (fail open): the next step then reports it and skips the check.
+    # Trust policy: DataDog/ci-checks/.github/chainguard/team-freeze-guard.read-frozen-teams.sts.yaml
+    # (see docs/Internals/octo-sts.md), granting contents: read on ci-checks only.
+    - name: Exchange OIDC identity for a DataDog/ci-checks read token
+      id: octo-sts-ci-checks
+      if: inputs.frozen-teams == '__frozen-teams-not-set__'
+      continue-on-error: true
+      uses: DataDog/dd-octo-sts-action@c85802a58e202b7e764b5441e4378c76043c8108 # v1.0.5
+      with:
+        scope: DataDog/ci-checks
+        policy: team-freeze-guard.read-frozen-teams
+
+    # Resolves the frozen teams, from the frozen-teams input or, when it is not set,
+    # from DataDog/ci-checks (failing open on any fetch or parse failure). An empty
+    # list, or a list that could not be fetched, makes the outcome a foregone pass:
+    # skip=true then skips every following step, including all external calls.
+    - name: Early checks (resolve frozen teams, skip when the freeze is disabled)
       id: early-checks
-      shell: python
+      shell: bash
+      run: node "${{ github.action_path }}/dist/prepare-frozen-teams/index.js"
       env:
-        FROZEN_TEAMS: ${{ inputs.frozen-teams }}
-      run: |
-        import hashlib
-        import os
-
-        frozen_teams_empty = not any(line.strip() for line in os.environ["FROZEN_TEAMS"].splitlines())
-
-        if frozen_teams_empty:
-            print("No frozen teams configured; passing without evaluating participants.")
-
-        # Changes immediately on a frozen-teams config change; how often the cached
-        # membership itself refreshes is up to the calling repository's push/schedule/
-        # workflow_dispatch cadence.
-        frozen_teams_hash = hashlib.sha256(os.environ["FROZEN_TEAMS"].encode()).hexdigest()[:16]
-        cache_key = f"team-freeze-guard-membership-{frozen_teams_hash}"
-
-        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-            f.write(f"skip={'true' if frozen_teams_empty else 'false'}\n")
-            f.write(f"cache-key={cache_key}\n")
+        CI_CHECKS_TOKEN: ${{ steps.octo-sts-ci-checks.outputs.token }}
+        # @actions/core's getInput() only replaces spaces (not dashes) before
+        # uppercasing an input name to its INPUT_ env var, so this must keep
+        # the dash rather than using an underscore.
+        INPUT_FROZEN-TEAMS: ${{ inputs.frozen-teams }}
 
     # Only push/workflow_dispatch/schedule runs get a writable Actions cache token;
     # pull_request/pull_request_target runs get a read-only one, so a save from those
@@ -96,7 +104,7 @@ runs:
         # @actions/core's getInput() only replaces spaces (not dashes) before
         # uppercasing an input name to its INPUT_ env var, so this must keep
         # the dash rather than using an underscore.
-        INPUT_FROZEN-TEAMS: ${{ inputs.frozen-teams }}
+        INPUT_FROZEN-TEAMS: ${{ steps.early-checks.outputs.frozen-teams }}
 
     # actions/cache/save cannot overwrite an existing entry for the same key, so a warm-up
     # run has to delete the previous entry itself before saving, or every run after the

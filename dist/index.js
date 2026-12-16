@@ -31833,6 +31833,7 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.ConfigError = void 0;
 exports.parseConfig = parseConfig;
 exports.parseFrozenTeamsInput = parseFrozenTeamsInput;
+exports.parseFrozenTeamEntries = parseFrozenTeamEntries;
 class ConfigError extends Error {
     constructor(message) {
         super(message);
@@ -31889,9 +31890,14 @@ function parseFrozenTeamsInput(raw, repoOwner) {
     return parseFrozenTeams(raw, repoOwner);
 }
 function parseFrozenTeams(raw, repoOwner) {
+    return parseFrozenTeamEntries(splitLines(raw), repoOwner);
+}
+// Validates and deduplicates already-split frozen team entries, whatever their
+// source (the "frozen-teams" input, or the list fetched from DataDog/ci-checks).
+function parseFrozenTeamEntries(entries, repoOwner) {
     const seen = new Set();
     const result = [];
-    for (const entry of splitLines(raw)) {
+    for (const entry of entries) {
         const match = TEAM_ENTRY_PATTERN.exec(entry);
         if (!match) {
             return new ConfigError(`frozen-teams entry "${entry}" is not a valid GitHub team slug. Use the "@org/team-slug" format, e.g. "@my-org/my-team".`);
