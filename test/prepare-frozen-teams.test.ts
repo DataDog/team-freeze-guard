@@ -171,15 +171,41 @@ describe('prepareFrozenTeams source selection', () => {
     expect(input.tokens).toEqual([])
   })
 
-  it.each(['CI-checks', 'ci_checks', 'both'])('fails with a configuration error on an unknown source (%j)', async (source) => {
-    const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsSource: source })
+  it('treats an empty source as the default input (frozen-teams-source: \'\')', async () => {
+    const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsSource: '', frozenTeamsInput: '@DataDog/apm-sdk' })
 
-    const result = await prepareFrozenTeamsOrConfigError(input)
+    const result = await prepareFrozenTeams(input)
 
-    expect(result).toBeInstanceOf(ConfigError)
-    expect((result as ConfigError).message).toMatch(/frozen-teams-source ".*" is invalid/)
+    expect(result).toEqual({
+      source: 'input',
+      skip: false,
+      frozenTeams: '@DataDog/apm-sdk',
+      cacheKey: buildCacheKey('@DataDog/apm-sdk'),
+    })
     expect(input.tokens).toEqual([])
   })
+
+  it('treats an empty source with frozen-teams left out like the default: passed through, fails closed downstream', async () => {
+    const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsSource: '' })
+
+    const result = await prepareFrozenTeams(input)
+
+    expect(result).toMatchObject({ source: 'input', skip: false, frozenTeams: FROZEN_TEAMS_NOT_SET })
+    expect(input.tokens).toEqual([])
+  })
+
+  it.each(['CI-checks', 'ci_checks', 'both', ' ci-checks', 'ci-checks ', 'ci-checks\n', ' input', 'input\n', ' ', '\n'])(
+    'fails with a configuration error on an unknown or inexact source (%j)',
+    async (source) => {
+      const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsSource: source })
+
+      const result = await prepareFrozenTeamsOrConfigError(input)
+
+      expect(result).toBeInstanceOf(ConfigError)
+      expect((result as ConfigError).message).toContain(`frozen-teams-source ${JSON.stringify(source)} is invalid`)
+      expect(input.tokens).toEqual([])
+    },
+  )
 })
 
 describe('prepareFrozenTeams with frozen-teams-source: ci-checks', () => {

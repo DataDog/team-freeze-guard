@@ -32094,12 +32094,17 @@ const reporting_1 = __nccwpck_require__(9953);
 exports.FROZEN_TEAMS_NOT_SET = '__frozen-teams-not-set__';
 const CACHE_KEY_PREFIX = 'team-freeze-guard-membership-';
 async function prepareFrozenTeams(input) {
-    const source = input.frozenTeamsSource.trim();
+    // Exact, case-sensitive match, no trimming: any other spelling of "ci-checks"
+    // is a configuration error rather than a silent fail open. action.yml's token
+    // step condition (inputs.frozen-teams-source == 'ci-checks') is a
+    // case-insensitive, untrimmed comparison, so it runs for every value accepted
+    // here as "ci-checks"; the values it also runs for ("CI-Checks") fail here.
+    const source = input.frozenTeamsSource === '' ? 'input' : input.frozenTeamsSource;
     if (source === 'input') {
         return prepareFromInput(input.frozenTeamsInput, input.reporter);
     }
     if (source !== 'ci-checks') {
-        return new config_1.ConfigError(`frozen-teams-source "${source}" is invalid. Use "input" (the default) or "ci-checks".`);
+        return new config_1.ConfigError(`frozen-teams-source ${JSON.stringify(source)} is invalid. Use exactly "input" (the default) or "ci-checks".`);
     }
     if (input.frozenTeamsInput !== exports.FROZEN_TEAMS_NOT_SET) {
         return new config_1.ConfigError('frozen-teams must not be set when frozen-teams-source is "ci-checks": the frozen teams are then read from DataDog/ci-checks.');
@@ -32191,7 +32196,7 @@ async function runWithReporter(reporter) {
     const prepared = await prepareFrozenTeams({
         // Not trimmed: the cache key is a hash of the raw value, as it always was.
         frozenTeamsInput: core.getInput('frozen-teams', { trimWhitespace: false }),
-        frozenTeamsSource: core.getInput('frozen-teams-source') || 'input',
+        frozenTeamsSource: core.getInput('frozen-teams-source', { trimWhitespace: false }),
         // Validated when building the path of the file to fetch.
         repository: process.env.GITHUB_REPOSITORY ?? '',
         ciChecksToken: process.env.CI_CHECKS_TOKEN,

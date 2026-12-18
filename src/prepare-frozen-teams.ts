@@ -22,7 +22,8 @@ export type FrozenTeamsSource = 'input' | 'ci-checks'
 
 export interface PrepareFrozenTeamsInput {
   frozenTeamsInput: string
-  // The "frozen-teams-source" input: "input" (default) or "ci-checks" (opt-in).
+  // The raw (untrimmed) "frozen-teams-source" input: "input" (default, also
+  // when empty) or "ci-checks" (opt-in).
   frozenTeamsSource: string
   // github.repository ("owner/repo").
   repository: string
@@ -46,12 +47,17 @@ export interface PreparedFrozenTeams {
 }
 
 export async function prepareFrozenTeams(input: PrepareFrozenTeamsInput): Promise<PreparedFrozenTeams | ConfigError> {
-  const source = input.frozenTeamsSource.trim()
+  // Exact, case-sensitive match, no trimming: any other spelling of "ci-checks"
+  // is a configuration error rather than a silent fail open. action.yml's token
+  // step condition (inputs.frozen-teams-source == 'ci-checks') is a
+  // case-insensitive, untrimmed comparison, so it runs for every value accepted
+  // here as "ci-checks"; the values it also runs for ("CI-Checks") fail here.
+  const source = input.frozenTeamsSource === '' ? 'input' : input.frozenTeamsSource
   if (source === 'input') {
     return prepareFromInput(input.frozenTeamsInput, input.reporter)
   }
   if (source !== 'ci-checks') {
-    return new ConfigError(`frozen-teams-source "${source}" is invalid. Use "input" (the default) or "ci-checks".`)
+    return new ConfigError(`frozen-teams-source ${JSON.stringify(source)} is invalid. Use exactly "input" (the default) or "ci-checks".`)
   }
   if (input.frozenTeamsInput !== FROZEN_TEAMS_NOT_SET) {
     return new ConfigError(
@@ -161,7 +167,7 @@ async function runWithReporter(reporter: Reporter): Promise<void> {
   const prepared = await prepareFrozenTeams({
     // Not trimmed: the cache key is a hash of the raw value, as it always was.
     frozenTeamsInput: core.getInput('frozen-teams', { trimWhitespace: false }),
-    frozenTeamsSource: core.getInput('frozen-teams-source') || 'input',
+    frozenTeamsSource: core.getInput('frozen-teams-source', { trimWhitespace: false }),
     // Validated when building the path of the file to fetch.
     repository: process.env.GITHUB_REPOSITORY ?? '',
     ciChecksToken: process.env.CI_CHECKS_TOKEN,

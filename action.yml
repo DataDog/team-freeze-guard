@@ -37,6 +37,9 @@ runs:
     # fail the job (fail open): the next step then reports it and skips the check.
     # Trust policy: DataDog/ci-checks/.github/chainguard/team-freeze-guard.read-frozen-teams.sts.yaml
     # (see docs/Internals/octo-sts.md), granting contents: read on ci-checks only.
+    # This == is case-insensitive and untrimmed, so it is true for the only value
+    # src/prepare-frozen-teams.ts accepts as ci-checks (exactly "ci-checks"); any
+    # other spelling fails the next step with a configuration error.
     - name: Exchange OIDC identity for a DataDog/ci-checks read token
       id: octo-sts-ci-checks
       if: inputs.frozen-teams-source == 'ci-checks'
