@@ -35,7 +35,7 @@ The underlying Octo STS GitHub App installation must itself have `Members: read`
 
 ## DataDog/ci-checks read policy
 
-When the `frozen-teams` input is not set, the action reads the list of frozen teams of the current repository from `frozen_teams/<github.repository, lowercased>.yml` on the `code-freeze` branch of the private `DataDog/ci-checks` repository (see the "Consumption by repositories" and "Security considerations" sections of [DataDog/ci-checks' `docs/code-freeze.md`](https://github.com/DataDog/ci-checks/blob/main/docs/code-freeze.md)). It gets a token for that from a second, repository-scoped, trust policy, referenced from `action.yml`'s "Exchange OIDC identity for a DataDog/ci-checks read token" step as `scope: DataDog/ci-checks`, `policy: team-freeze-guard.read-frozen-teams`. That step is the only place where the policy name is set.
+With the opt-in `frozen-teams-source: ci-checks` input, the action reads the list of frozen teams of the current repository from `frozen_teams/<github.repository, lowercased>.yml` on the `code-freeze` branch of the private `DataDog/ci-checks` repository (see the "Consumption by repositories" and "Security considerations" sections of [DataDog/ci-checks' `docs/code-freeze.md`](https://github.com/DataDog/ci-checks/blob/main/docs/code-freeze.md)). It gets a token for that from a second, repository-scoped, trust policy, referenced from `action.yml`'s "Exchange OIDC identity for a DataDog/ci-checks read token" step as `scope: DataDog/ci-checks`, `policy: team-freeze-guard.read-frozen-teams`. That step is the only place where the policy name is set.
 
 The policy lives in DataDog/ci-checks, at `.github/chainguard/team-freeze-guard.read-frozen-teams.sts.yaml`, and is added there by its own reviewed pull request:
 
@@ -56,7 +56,7 @@ permissions:
 ```
 
 - **Permissions**: `contents: read` only, and the policy being repository-scoped, on DataDog/ci-checks only, as required by the "Security considerations" of `docs/code-freeze.md`. The token cannot be narrowed to the `code-freeze` branch or to `frozen_teams/`; the action only requests the file of its own repository, but any step of the calling job could use the token to read the rest of DataDog/ci-checks. This is one more reason to keep `team-freeze-guard` alone in its job.
-- **Identity**: the OIDC identity is the *calling* repository's, on its default branch, exactly like the `team-freeze-guard.read-org-members` policy above: the two policies must trust the same repositories, and a repository that drops `frozen-teams` must be added to both. Repositories that keep `frozen-teams` set never request this token.
+- **Identity**: the OIDC identity is the *calling* repository's, on its default branch, exactly like the `team-freeze-guard.read-org-members` policy above: the two policies must trust the same repositories, and a repository that opts in with `frozen-teams-source: ci-checks` must be added to both. Repositories that keep the default `input` source never request this token.
 - **Events**: `push`, `schedule` and `workflow_dispatch` are needed besides `pull_request_target`, because cache warm-up runs read the list too: the membership cache key is a hash of it.
 
 Until this policy is merged in DataDog/ci-checks, or for a repository it does not trust, the token exchange fails and the action fails open: the check passes with a warning and a job summary. The exchange step is `continue-on-error`, so it can show an error without failing the job.

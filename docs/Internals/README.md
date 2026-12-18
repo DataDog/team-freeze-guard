@@ -21,12 +21,14 @@ Unknown teams, inaccessible teams, incomplete pagination, rate limiting, and une
 The action, across `action.yml` and the two Node programs it invokes — `dist/resolve-team-membership/index.js` (team membership resolution) then `dist/index.js` (the evaluator) — applies the following algorithm:
 
 ```text
-if frozen-teams is not set:                 # dist/prepare-frozen-teams/index.js ("Early checks")
+if frozen-teams-source is ci-checks:        # dist/prepare-frozen-teams/index.js ("Early checks"), opt-in
+    if frozen-teams is also set:
+        fail                                # configuration error
     read the frozen teams from DataDog/ci-checks
     if they cannot be read or parsed:
         warn and pass                       # fail open
-else:
-    the frozen teams are frozen-teams
+else:                                       # frozen-teams-source is input (the default)
+    the frozen teams are frozen-teams       # left out: fails closed in the resolve step, as before
 
 if there is no frozen team:
     pass                                    # before the other Node programs ever run
@@ -60,11 +62,11 @@ Team-membership resolution now runs in its own step, unconditionally, before the
 
 The "no frozen team" short circuit is stricter than "skip participant resolution": it must skip **every** external call, including the organization-scoped Octo STS token exchange and the team-membership API calls, not just the evaluator's own calls. `action.yml` enforces this directly, before the other Node programs are ever invoked, via the "Early checks" step (`dist/prepare-frozen-teams/index.js`), that produces a `skip` output the Octo STS step and both `dist/resolve-team-membership/index.js` and `dist/index.js`'s steps are conditioned on. `skip` is true when:
 
-- `frozen-teams` is set and empty once blank lines are stripped. `inputs.frozen-teams != ''` alone isn't enough here, since a whitespace-only or newline-only value (e.g. `"\n \n"`) is also "no frozen teams" as far as `src/config.ts`'s own parsing would treat it, but isn't the literal `''` string. This path makes zero external calls, DataDog/ci-checks included.
-- `frozen-teams` is not set (it keeps its `__frozen-teams-not-set__` sentinel default) and the list read from DataDog/ci-checks is empty (`[]`).
-- `frozen-teams` is not set and the list could not be read from DataDog/ci-checks (fail open, see "Failure policy" below).
+- `frozen-teams-source` is `input` (the default) and `frozen-teams` is empty once blank lines are stripped. `inputs.frozen-teams != ''` alone isn't enough here, since a whitespace-only or newline-only value (e.g. `"\n \n"`) is also "no frozen teams" as far as `src/config.ts`'s own parsing would treat it, but isn't the literal `''` string. This path makes zero external calls, DataDog/ci-checks included.
+- `frozen-teams-source` is `ci-checks` and the list read from DataDog/ci-checks is empty (`[]`).
+- `frozen-teams-source` is `ci-checks` and the list could not be read from DataDog/ci-checks (fail open, see "Failure policy" below).
 
-A set `frozen-teams` is passed through as is, without validation: an invalid value still reaches `dist/resolve-team-membership/index.js` and fails closed there; because a failed step stops the job by default, `dist/index.js` never runs in that case either. The list read from DataDog/ci-checks, on the other hand, is validated by the "Early checks" step itself (a YAML list of `@org/team-slug` strings of the repository's organization), so that an invalid file fails open instead of failing closed later.
+With the `input` source, `frozen-teams` is passed through as is, without validation: an invalid value, or the `"not set"` sentinel default of a left-out `frozen-teams`, still reaches `dist/resolve-team-membership/index.js` and fails closed there; because a failed step stops the job by default, `dist/index.js` never runs in that case either. The list read from DataDog/ci-checks, on the other hand, is validated by the "Early checks" step itself (a YAML list of `@org/team-slug` strings of the repository's organization), so that an invalid file fails open instead of failing closed later.
 
 This means an empty frozen-teams list makes no organization-scoped Octo STS exchange, no team-membership resolution and no evaluator invocation at all, while a satisfied bypass on an otherwise-frozen pull request still costs the Octo STS exchange and the team-membership resolution (both needed to fail closed on a malformed config before the evaluator's own `shouldBypass` check ever runs) before that check short-circuits participant resolution.
 
@@ -101,7 +103,7 @@ The action fails closed for:
 
 A temporary dependency failure may therefore block merging. This is intentional: inability to determine whether a participant is frozen must not silently authorize the merge. Operational bypasses should be explicit, limited, and auditable through the ruleset bypass process.
 
-The one exception is the list of frozen teams itself, when `frozen-teams` is not set and it is read from DataDog/ci-checks. The action **fails open** when it cannot get or parse that list:
+The one exception is the list of frozen teams itself, when it is read from DataDog/ci-checks (opt-in, `frozen-teams-source: ci-checks`). The action **fails open** when it cannot get or parse that list:
 
 - The `team-freeze-guard.read-frozen-teams` token exchange fails (the step is `continue-on-error`).
 - The GitHub API call fails: outage, timeout (30 seconds), access denied.
@@ -135,6 +137,6 @@ The optional cache warm-up workflow (see the README's "Caching team membership" 
 The action implementation is centrally maintained, but each repository owns:
 
 - Its `bypass-labels` and `bypass-title-pattern`.
-- Its list of frozen teams, when it sets `frozen-teams`. Otherwise, the list is owned by the code freeze automation of DataDog/ci-checks.
+- Its list of frozen teams, in `frozen-teams`. With the opt-in `frozen-teams-source: ci-checks`, the list is owned by the code freeze automation of DataDog/ci-checks instead.
 
 The CI-owning team should own reviews for the workflow files. Incident automation may update the frozen-team list, but those mutations should remain attributable and auditable through Git history.

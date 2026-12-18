@@ -3,7 +3,7 @@
 
 ## Configuration changes do not automatically re-evaluate existing pull requests
 
-Changing `frozen-teams` on the default branch, or a freeze or an unfreeze in DataDog/ci-checks when `frozen-teams` is not set, does not emit a pull request event for already-open pull requests. A previously successful check can therefore remain successful until the pull request changes.
+Changing `frozen-teams` on the default branch, or a freeze or an unfreeze in DataDog/ci-checks with `frozen-teams-source: ci-checks`, does not emit a pull request event for already-open pull requests. A previously successful check can therefore remain successful until the pull request changes.
 
 The incident process must re-run the latest `Team freeze guard` workflow for every open pull request when:
 

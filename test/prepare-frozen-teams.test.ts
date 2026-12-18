@@ -5,14 +5,23 @@
 
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { ConfigError } from '../src/config'
 import {
   FAIL_OPEN_WARNING_PREFIX,
   FROZEN_TEAMS_NOT_SET,
   buildCacheKey,
-  prepareFrozenTeams,
+  prepareFrozenTeams as prepareFrozenTeamsOrConfigError,
   type PrepareFrozenTeamsInput,
 } from '../src/prepare-frozen-teams'
 import type { Reporter } from '../src/reporting'
+
+async function prepareFrozenTeams(input: PrepareFrozenTeamsInput) {
+  const result = await prepareFrozenTeamsOrConfigError(input)
+  if (result instanceof ConfigError) {
+    throw result
+  }
+  return result
+}
 
 function fakeReporter(): Reporter & { summaries: string[]; failures: string[]; infos: string[]; warnings: string[] } {
   const summaries: string[] = []
@@ -70,6 +79,7 @@ function ciChecksInput(
   const tokens: string[] = []
   return {
     frozenTeamsInput: FROZEN_TEAMS_NOT_SET,
+    frozenTeamsSource: 'ci-checks',
     repository: 'DataDog/dd-trace-py',
     ciChecksToken: 'ci-checks-token',
     createOctokit: (token) => {
@@ -102,7 +112,7 @@ function expectFailOpen(
 describe('prepareFrozenTeams with the frozen-teams input set (unchanged behaviour)', () => {
   it('passes the raw input through and never fetches from ci-checks', async () => {
     const raw = '@DataDog/apm-sdk\n@DataDog/profiling\n'
-    const input = ciChecksInput('- "@DataDog/other"\n', { frozenTeamsInput: raw })
+    const input = ciChecksInput('- "@DataDog/other"\n', { frozenTeamsSource: 'input', frozenTeamsInput: raw })
 
     const result = await prepareFrozenTeams(input)
 
@@ -114,12 +124,12 @@ describe('prepareFrozenTeams with the frozen-teams input set (unchanged behaviou
 
   it('keeps the cache key of the former Python implementation (sha256 of the raw input)', async () => {
     // hashlib.sha256('@DataDog/apm-sdk\n@DataDog/profiling\n'.encode()).hexdigest()[:16]
-    const result = await prepareFrozenTeams(ciChecksInput('', { frozenTeamsInput: '@DataDog/apm-sdk\n@DataDog/profiling\n' }))
+    const result = await prepareFrozenTeams(ciChecksInput('', { frozenTeamsSource: 'input', frozenTeamsInput: '@DataDog/apm-sdk\n@DataDog/profiling\n' }))
     expect(result.cacheKey).toBe('team-freeze-guard-membership-d26dbd728cecd2b0')
   })
 
   it.each(['', '\n', ' \n \n', '\r\n\t'])('skips when the input is empty-like (%j)', async (raw) => {
-    const input = ciChecksInput('', { frozenTeamsInput: raw })
+    const input = ciChecksInput('', { frozenTeamsSource: 'input', frozenTeamsInput: raw })
 
     const result = await prepareFrozenTeams(input)
 
@@ -130,12 +140,49 @@ describe('prepareFrozenTeams with the frozen-teams input set (unchanged behaviou
   })
 
   it('does not validate the input itself: an invalid value still reaches the resolve step, which fails closed', async () => {
-    const result = await prepareFrozenTeams(ciChecksInput('', { frozenTeamsInput: 'not-a-team' }))
+    const result = await prepareFrozenTeams(ciChecksInput('', { frozenTeamsSource: 'input', frozenTeamsInput: 'not-a-team' }))
     expect(result).toMatchObject({ source: 'input', skip: false, frozenTeams: 'not-a-team' })
   })
 })
 
-describe('prepareFrozenTeams with the frozen-teams input not set (list from ci-checks)', () => {
+describe('prepareFrozenTeams source selection', () => {
+  it('defaults to the input: a left-out frozen-teams is passed through and fails closed downstream, as before', async () => {
+    const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsSource: 'input' })
+
+    const result = await prepareFrozenTeams(input)
+
+    expect(result).toEqual({
+      source: 'input',
+      skip: false,
+      frozenTeams: FROZEN_TEAMS_NOT_SET,
+      cacheKey: buildCacheKey(FROZEN_TEAMS_NOT_SET),
+    })
+    expect(input.tokens).toEqual([])
+    expect(input.reporter.warnings).toEqual([])
+  })
+
+  it('fails with a configuration error when frozen-teams is also set with the ci-checks source', async () => {
+    const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsInput: '@DataDog/apm-sdk' })
+
+    const result = await prepareFrozenTeamsOrConfigError(input)
+
+    expect(result).toBeInstanceOf(ConfigError)
+    expect((result as ConfigError).message).toMatch(/frozen-teams must not be set when frozen-teams-source is "ci-checks"/)
+    expect(input.tokens).toEqual([])
+  })
+
+  it.each(['CI-checks', 'ci_checks', 'both'])('fails with a configuration error on an unknown source (%j)', async (source) => {
+    const input = ciChecksInput('- "@DataDog/debugger"\n', { frozenTeamsSource: source })
+
+    const result = await prepareFrozenTeamsOrConfigError(input)
+
+    expect(result).toBeInstanceOf(ConfigError)
+    expect((result as ConfigError).message).toMatch(/frozen-teams-source ".*" is invalid/)
+    expect(input.tokens).toEqual([])
+  })
+})
+
+describe('prepareFrozenTeams with frozen-teams-source: ci-checks', () => {
   it('fetches only the lowercased file of the current repository on the code-freeze branch of DataDog/ci-checks', async () => {
     const calls: GetContentParams[] = []
     const input = ciChecksInput(`${FILE_HEADER}- "@DataDog/debugger"\n`, {}, calls)
@@ -204,7 +251,7 @@ describe('prepareFrozenTeams with the frozen-teams input not set (list from ci-c
 
     it('matches the key of the same list given through the frozen-teams input', async () => {
       const fetched = await prepareFrozenTeams(ciChecksInput('- "@DataDog/a"\n- "@DataDog/b"\n'))
-      const viaInput = await prepareFrozenTeams(ciChecksInput('', { frozenTeamsInput: '@DataDog/a\n@DataDog/b' }))
+      const viaInput = await prepareFrozenTeams(ciChecksInput('', { frozenTeamsSource: 'input', frozenTeamsInput: '@DataDog/a\n@DataDog/b' }))
       expect(fetched.cacheKey).toBe(viaInput.cacheKey)
     })
   })

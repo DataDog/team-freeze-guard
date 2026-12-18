@@ -11,16 +11,19 @@ inputs:
     required: false
     default: ''
   frozen-teams:
-    description: >-
-      Newline-delimited list of frozen GitHub team slugs (e.g. @org/team-slug). An empty list disables the freeze.
-      When not set, the list is read from the code-freeze branch of DataDog/ci-checks
-      (frozen_teams/<github.repository, lowercased>.yml), failing open if it cannot be read.
-    required: false
-    # Sentinel telling "not set" (read the list from DataDog/ci-checks) apart from
-    # an explicit frozen-teams: '' (freeze disabled). Also hardcoded as
-    # FROZEN_TEAMS_NOT_SET in src/prepare-frozen-teams.ts and in the condition of
-    # the ci-checks token exchange step below: keep all three in sync.
+    description: 'Newline-delimited list of frozen GitHub team slugs (e.g. @org/team-slug). An empty list disables the freeze.'
+    required: true
+    # Intentionally invalid: a caller that forgets to pass this
+    # input must fail closed (ConfigError), not be silently treated the same
+    # as a caller who explicitly disables the freeze with frozen-teams: ''.
     default: '__frozen-teams-not-set__'
+  frozen-teams-source:
+    description: >-
+      Where the frozen teams come from: "input" (the frozen-teams input) or "ci-checks" (opt-in: the
+      frozen_teams/<github.repository, lowercased>.yml file of the code-freeze branch of DataDog/ci-checks,
+      which requires leaving frozen-teams out and fails open if the file cannot be read).
+    required: false
+    default: 'input'
   frozen-message:
     description: 'Message used as the check failure reason and summary heading when a frozen team participates.'
     required: false
@@ -29,22 +32,23 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    # Only when frozen-teams is not set: the list is then read from the private
+    # Only with frozen-teams-source: ci-checks: the list is then read from the private
     # DataDog/ci-checks repository, which needs a token. A failed exchange must not
     # fail the job (fail open): the next step then reports it and skips the check.
     # Trust policy: DataDog/ci-checks/.github/chainguard/team-freeze-guard.read-frozen-teams.sts.yaml
     # (see docs/Internals/octo-sts.md), granting contents: read on ci-checks only.
     - name: Exchange OIDC identity for a DataDog/ci-checks read token
       id: octo-sts-ci-checks
-      if: inputs.frozen-teams == '__frozen-teams-not-set__'
+      if: inputs.frozen-teams-source == 'ci-checks'
       continue-on-error: true
       uses: DataDog/dd-octo-sts-action@c85802a58e202b7e764b5441e4378c76043c8108 # v1.0.5
       with:
         scope: DataDog/ci-checks
         policy: team-freeze-guard.read-frozen-teams
 
-    # Resolves the frozen teams, from the frozen-teams input or, when it is not set,
-    # from DataDog/ci-checks (failing open on any fetch or parse failure). An empty
+    # Resolves the frozen teams, from the frozen-teams input or, with
+    # frozen-teams-source: ci-checks, from DataDog/ci-checks (failing open on any
+    # fetch or parse failure). An empty
     # list, or a list that could not be fetched, makes the outcome a foregone pass:
     # skip=true then skips every following step, including all external calls.
     - name: Early checks (resolve frozen teams, skip when the freeze is disabled)
@@ -57,6 +61,7 @@ runs:
         # uppercasing an input name to its INPUT_ env var, so this must keep
         # the dash rather than using an underscore.
         INPUT_FROZEN-TEAMS: ${{ inputs.frozen-teams }}
+        INPUT_FROZEN-TEAMS-SOURCE: ${{ inputs.frozen-teams-source }}
 
     # Only push/workflow_dispatch/schedule runs get a writable Actions cache token;
     # pull_request/pull_request_target runs get a read-only one, so a save from those

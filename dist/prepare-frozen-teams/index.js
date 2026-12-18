@@ -32086,21 +32086,29 @@ exports.run = run;
 const node_crypto_1 = __nccwpck_require__(7598);
 const core = __importStar(__nccwpck_require__(7484));
 const github_1 = __nccwpck_require__(3228);
+const config_1 = __nccwpck_require__(2973);
 const ci_checks_1 = __nccwpck_require__(9273);
 const reporting_1 = __nccwpck_require__(9953);
 // Default value of the "frozen-teams" input in action.yml (keep both in sync).
-// It tells "not set" (read the list from DataDog/ci-checks) apart from an
-// explicitly empty value (freeze disabled).
+// It tells "not set" apart from an explicitly empty value (freeze disabled).
 exports.FROZEN_TEAMS_NOT_SET = '__frozen-teams-not-set__';
 const CACHE_KEY_PREFIX = 'team-freeze-guard-membership-';
 async function prepareFrozenTeams(input) {
-    if (input.frozenTeamsInput !== exports.FROZEN_TEAMS_NOT_SET) {
+    const source = input.frozenTeamsSource.trim();
+    if (source === 'input') {
         return prepareFromInput(input.frozenTeamsInput, input.reporter);
+    }
+    if (source !== 'ci-checks') {
+        return new config_1.ConfigError(`frozen-teams-source "${source}" is invalid. Use "input" (the default) or "ci-checks".`);
+    }
+    if (input.frozenTeamsInput !== exports.FROZEN_TEAMS_NOT_SET) {
+        return new config_1.ConfigError('frozen-teams must not be set when frozen-teams-source is "ci-checks": the frozen teams are then read from DataDog/ci-checks.');
     }
     return prepareFromCiChecks(input);
 }
 // Unchanged behaviour of the "frozen-teams" input: the raw value is passed
-// through as is (and validated later, failing closed, by the resolve step), and
+// through as is, the "not set" sentinel included (and validated later, failing
+// closed, by the resolve step), and
 // the cache key is a hash of the raw value.
 function prepareFromInput(frozenTeamsInput, reporter) {
     const empty = !frozenTeamsInput.split(/\r\n|\r|\n/).some((line) => line.trim().length > 0);
@@ -32183,12 +32191,17 @@ async function runWithReporter(reporter) {
     const prepared = await prepareFrozenTeams({
         // Not trimmed: the cache key is a hash of the raw value, as it always was.
         frozenTeamsInput: core.getInput('frozen-teams', { trimWhitespace: false }),
+        frozenTeamsSource: core.getInput('frozen-teams-source') || 'input',
         // Validated when building the path of the file to fetch.
         repository: process.env.GITHUB_REPOSITORY ?? '',
         ciChecksToken: process.env.CI_CHECKS_TOKEN,
         createOctokit: (token) => (0, github_1.getOctokit)(token),
         reporter,
     });
+    if (prepared instanceof config_1.ConfigError) {
+        core.setFailed(prepared.message);
+        return;
+    }
     core.setOutput('source', prepared.source);
     core.setOutput('skip', prepared.skip ? 'true' : 'false');
     core.setOutput('frozen-teams', prepared.frozenTeams);

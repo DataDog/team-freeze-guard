@@ -6,14 +6,14 @@
 import { createHash } from 'node:crypto'
 import * as core from '@actions/core'
 import { getOctokit } from '@actions/github'
+import { ConfigError } from './config'
 import { CI_CHECKS_FULL_NAME, CI_CHECKS_REF, fetchFrozenTeams } from './github/ci-checks'
 import { buildReporter, formatError, safeWriteSummary, type Reporter } from './reporting'
 
 type Octokit = ReturnType<typeof getOctokit>
 
 // Default value of the "frozen-teams" input in action.yml (keep both in sync).
-// It tells "not set" (read the list from DataDog/ci-checks) apart from an
-// explicitly empty value (freeze disabled).
+// It tells "not set" apart from an explicitly empty value (freeze disabled).
 export const FROZEN_TEAMS_NOT_SET = '__frozen-teams-not-set__'
 
 const CACHE_KEY_PREFIX = 'team-freeze-guard-membership-'
@@ -22,6 +22,8 @@ export type FrozenTeamsSource = 'input' | 'ci-checks'
 
 export interface PrepareFrozenTeamsInput {
   frozenTeamsInput: string
+  // The "frozen-teams-source" input: "input" (default) or "ci-checks" (opt-in).
+  frozenTeamsSource: string
   // github.repository ("owner/repo").
   repository: string
   // Output of the dd-octo-sts step for DataDog/ci-checks; empty when the step
@@ -43,15 +45,25 @@ export interface PreparedFrozenTeams {
   cacheKey: string
 }
 
-export async function prepareFrozenTeams(input: PrepareFrozenTeamsInput): Promise<PreparedFrozenTeams> {
-  if (input.frozenTeamsInput !== FROZEN_TEAMS_NOT_SET) {
+export async function prepareFrozenTeams(input: PrepareFrozenTeamsInput): Promise<PreparedFrozenTeams | ConfigError> {
+  const source = input.frozenTeamsSource.trim()
+  if (source === 'input') {
     return prepareFromInput(input.frozenTeamsInput, input.reporter)
+  }
+  if (source !== 'ci-checks') {
+    return new ConfigError(`frozen-teams-source "${source}" is invalid. Use "input" (the default) or "ci-checks".`)
+  }
+  if (input.frozenTeamsInput !== FROZEN_TEAMS_NOT_SET) {
+    return new ConfigError(
+      'frozen-teams must not be set when frozen-teams-source is "ci-checks": the frozen teams are then read from DataDog/ci-checks.',
+    )
   }
   return prepareFromCiChecks(input)
 }
 
 // Unchanged behaviour of the "frozen-teams" input: the raw value is passed
-// through as is (and validated later, failing closed, by the resolve step), and
+// through as is, the "not set" sentinel included (and validated later, failing
+// closed, by the resolve step), and
 // the cache key is a hash of the raw value.
 function prepareFromInput(frozenTeamsInput: string, reporter: Reporter): PreparedFrozenTeams {
   const empty = !frozenTeamsInput.split(/\r\n|\r|\n/).some((line) => line.trim().length > 0)
@@ -149,12 +161,17 @@ async function runWithReporter(reporter: Reporter): Promise<void> {
   const prepared = await prepareFrozenTeams({
     // Not trimmed: the cache key is a hash of the raw value, as it always was.
     frozenTeamsInput: core.getInput('frozen-teams', { trimWhitespace: false }),
+    frozenTeamsSource: core.getInput('frozen-teams-source') || 'input',
     // Validated when building the path of the file to fetch.
     repository: process.env.GITHUB_REPOSITORY ?? '',
     ciChecksToken: process.env.CI_CHECKS_TOKEN,
     createOctokit: (token) => getOctokit(token),
     reporter,
   })
+  if (prepared instanceof ConfigError) {
+    core.setFailed(prepared.message)
+    return
+  }
   core.setOutput('source', prepared.source)
   core.setOutput('skip', prepared.skip ? 'true' : 'false')
   core.setOutput('frozen-teams', prepared.frozenTeams)
