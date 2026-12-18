@@ -82,9 +82,15 @@ export function parseFrozenTeamsInput(raw: string | undefined, repoOwner: string
 }
 
 function parseFrozenTeams(raw: string, repoOwner: string): string[] | ConfigError {
+  return parseFrozenTeamEntries(splitLines(raw), repoOwner)
+}
+
+// Validates and deduplicates already-split frozen team entries, whatever their
+// source (the "frozen-teams" input, or the list fetched from DataDog/ci-checks).
+export function parseFrozenTeamEntries(entries: string[], repoOwner: string): string[] | ConfigError {
   const seen = new Set<string>()
   const result: string[] = []
-  for (const entry of splitLines(raw)) {
+  for (const entry of entries) {
     const match = TEAM_ENTRY_PATTERN.exec(entry)
     if (!match) {
       return new ConfigError(

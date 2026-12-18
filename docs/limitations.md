@@ -3,7 +3,7 @@
 
 ## Configuration changes do not automatically re-evaluate existing pull requests
 
-Changing `frozen-teams` on the default branch does not emit a pull request event for already-open pull requests. A previously successful check can therefore remain successful until the pull request changes.
+Changing `frozen-teams` on the default branch, or a freeze or an unfreeze in DataDog/ci-checks with `frozen-teams-source: ci-checks`, does not emit a pull request event for already-open pull requests. A previously successful check can therefore remain successful until the pull request changes.
 
 The incident process must re-run the latest `Team freeze guard` workflow for every open pull request when:
 
@@ -27,7 +27,7 @@ The consequence: a frozen-team engineer can ask a teammate to open the pull requ
 
 ## Cached team membership is effectively public
 
-The optional team-membership cache (see the README's "Caching team membership" section) stores every frozen team's full member list in a plain GitHub Actions cache entry. Actions cache **restore** is available to any workflow run in the repository with a valid cache token, even a read-only one — including a `pull_request`-triggered workflow contributed by a fork. The cache key is derived only from the `frozen-teams` input, which is public in the checked-in workflow file, so there is no secrecy in the key itself.
+The optional team-membership cache (see the README's "Caching team membership" section) stores every frozen team's full member list in a plain GitHub Actions cache entry. Actions cache **restore** is available to any workflow run in the repository with a valid cache token, even a read-only one — including a `pull_request`-triggered workflow contributed by a fork. The cache key is derived only from the list of frozen teams: the `frozen-teams` input, which is public in the checked-in workflow file, or the list read from DataDog/ci-checks, which is easy to guess. There is no secrecy in the key itself.
 
 The practical consequence: once a repository adds the `push`/`schedule`/`workflow_dispatch` triggers that warm this cache, anyone able to open a pull request against the repository can add a workflow step that restores the cache entry and reads the full membership of every frozen team. This is an accepted tradeoff of enabling the cache, not a bug to fix — do not enable the cache for a repository whose frozen-team membership must not be exposed this way.
 

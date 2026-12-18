@@ -6,6 +6,8 @@ When a pull request's author belongs to a configured frozen GitHub team, the pul
 
 The action uses [DataDog/dd-octo-sts-action](https://github.com/DataDog/dd-octo-sts-action) internally to obtain a short-lived GitHub token with organization membership permissions. It does not require a personal access token or a GitHub App private key in the consuming repository. This GitHub Action does not contain any other mechanism for obtaining this membership permission, which means it is meant to work only on DataDog's org repositories.
 
+Optionally, with `frozen-teams-source: ci-checks`, the list of frozen teams is not maintained in the consuming repository but read on every run from the code freeze automation of [DataDog/ci-checks](https://github.com/DataDog/ci-checks/blob/main/docs/code-freeze.md) (see [Reading the frozen teams from DataDog/ci-checks](#reading-the-frozen-teams-from-datadogci-checks)).
+
 ## How it works
 
 For every relevant pull request event, the action evaluates this rule:
@@ -110,13 +112,31 @@ An empty `frozen-teams` values means that no check is performed (no code freeze)
           frozen-teams:
 ```
 
+### Reading the frozen teams from DataDog/ci-checks
+
+This is opt-in: nothing changes for a repository until it sets `frozen-teams-source: ci-checks`. Instead of `frozen-teams`, the action then reads the list of frozen teams of the current repository from the code freeze automation of DataDog/ci-checks: the file `frozen_teams/<github.repository, lowercased>.yml` (for example `frozen_teams/datadog/dd-trace-py.yml`) on the `code-freeze` branch of the private `DataDog/ci-checks` repository. Its location is built into the action and cannot be configured. The file is a YAML list of GitHub teams, `[]` when no team is frozen.
+
+```yaml
+        with:
+          bypass-labels: |
+            ci-remediation
+          frozen-teams-source: ci-checks
+```
+
+`frozen-teams` must then be left out: setting both is a configuration error, and the two lists are never combined.
+
+The action gets a short-lived token to read the file from `dd-octo-sts-action`, with the `team-freeze-guard.read-frozen-teams` trust policy of DataDog/ci-checks (`contents: read` on DataDog/ci-checks only, see [`docs/Internals/octo-sts.md`](docs/Internals/octo-sts.md)). The calling repository must be trusted by that policy. It only ever reads the file of its own repository.
+
+**Unlike `frozen-teams`, this source fails open**: if the token exchange fails, GitHub or DataDog/ci-checks is unavailable, the file is missing (the `code-freeze` branch was deleted, or the repository belongs to no guild with code freeze enabled), or the file is not a valid YAML list of teams of the repository's organization, the check **passes**, with a warning annotation and a job summary explaining that the freeze could not be evaluated. An outage of the code freeze process must not turn into a pull request freeze for the whole organization. The token exchange step may also show its own error in that case; it does not fail the job.
+
 ### Configuration fields
 
 | Field | Required | Default | Description |
 | --- | --- | --- | --- |
 | `bypass-labels` | No | None (disabled) | Newline-delimited list of labels; any one present satisfies this bypass mechanism when a participant belongs to a frozen team. Empty disables it. Matching is case-sensitive. |
 | `bypass-title-pattern` | No | None (disabled) | Regular expression the pull request title must match to satisfy this bypass mechanism. Empty disables it. When combined with `bypass-labels`, both configured mechanisms must be satisfied. |
-| `frozen-teams` | Yes | None | Newline-delimited list of frozen GitHub team slugs. An empty list disables all freezes. |
+| `frozen-teams` | Yes (unless `frozen-teams-source` is `ci-checks`) | None | Newline-delimited list of frozen GitHub team slugs. An empty list disables all freezes. |
+| `frozen-teams-source` | No | `input` | `input` (the `frozen-teams` input) or `ci-checks` (opt-in: read the list from DataDog/ci-checks, failing open if it cannot be read; `frozen-teams` must then be left out). See [Reading the frozen teams from DataDog/ci-checks](#reading-the-frozen-teams-from-datadogci-checks). |
 | `frozen-message` | No | `Your team is frozen` | Message used as the check failure reason and summary heading when a frozen team participates. |
 
 
@@ -124,7 +144,7 @@ An empty `frozen-teams` values means that no check is performed (no code freeze)
 
 | Permission | Reason |
 | --- | --- |
-| `id-token: write` | Allows `dd-octo-sts-action` to exchange the workflow's OIDC identity for a short-lived GitHub App token. |
+| `id-token: write` | Allows `dd-octo-sts-action` to exchange the workflow's OIDC identity for short-lived GitHub App tokens (organization members, and DataDog/ci-checks contents with `frozen-teams-source: ci-checks`). |
 | `actions: write` | Allows saving the resolved team-membership cache entry for `push`, `schedule`, and `workflow_dispatch` events. |
 
 An action cannot grant these permissions to itself; they must be declared by the calling job.
@@ -132,7 +152,7 @@ An action cannot grant these permissions to itself; they must be declared by the
 
 Keep `team-freeze-guard` alone in its job. `id-token: write` applies to every step in the job, so unrelated third-party actions should not share the same job.
 
-The organization scope, Octo STS policy name, and Octo STS pool are intentionally controlled by the action rather than exposed as repository inputs.
+The organization scope, Octo STS policy names, Octo STS pool, and the location of the list in DataDog/ci-checks are intentionally controlled by the action rather than exposed as repository inputs.
 
 ## Caching team membership
 
@@ -140,15 +160,17 @@ Resolving frozen-team membership costs one GitHub API call per configured frozen
 
 On `push`, `schedule`, and `workflow_dispatch` events the action only resolves and caches team membership; it does not evaluate a pull request, since none of these events carry one.
 
+The cache key is a hash of the frozen teams: of the `frozen-teams` input, or of the list read from DataDog/ci-checks with `frozen-teams-source: ci-checks` (which every run, warm-up or not, reads first). A freeze or an unfreeze in DataDog/ci-checks therefore changes the key immediately, and the next `pull_request_target` runs miss the cache and resolve membership themselves until a warm-up run caches the new list.
+
 Pick your own `schedule` cadence. `push` on your default branch keeps the cache in step with `frozen-teams` changes; `schedule` is what keeps it in step with GitHub team-membership changes made outside this repository, so choose an interval short enough for your incident process. `workflow_dispatch` lets you force a refresh on demand.
 
 Adding these triggers is optional. Without them, every `pull_request_target` run resolves team membership itself, as before.
 
-The GitHub Actions cache does not let an existing entry be overwritten in place, so a `push`/`schedule`/`workflow_dispatch` run deletes the previous entry for `frozen-teams`'s cache key (via `gh cache delete`) immediately before saving a fresh one — otherwise every warm-up run after the first would be a silent no-op and the cache would never actually reflect a GitHub team-membership change made outside this repository.
+The GitHub Actions cache does not let an existing entry be overwritten in place, so a `push`/`schedule`/`workflow_dispatch` run deletes the previous entry for the frozen teams' cache key (via `gh cache delete`) immediately before saving a fresh one — otherwise every warm-up run after the first would be a silent no-op and the cache would never actually reflect a GitHub team-membership change made outside this repository.
 
 This delete-then-save sequence is not safe to run concurrently: without the `concurrency` block shown above, two overlapping warm-up runs (for example, a `schedule` run still resolving membership when a `push` run starts) can finish out of order, and whichever one finishes last wins regardless of which one actually resolved fresher data — a slower run can delete and overwrite a faster run's newer entry with its own older snapshot. The `concurrency` group above queues warm-up runs so they always execute one at a time in start order, without affecting how `pull_request_target` runs for different pull requests are scheduled.
 
-**Enabling this cache makes the frozen teams' membership effectively public.** GitHub Actions cache restore is available to any workflow run in the repository with a cache token, even a read-only one — including a `pull_request` workflow contributed by a fork — and the cache key is derived only from the `frozen-teams` input, which is already public in the checked-in workflow file. Anyone able to open a pull request against the repository can therefore add a step that restores the cache entry and reads every frozen team's full member list. Only add the `push`/`schedule`/`workflow_dispatch` triggers if that exposure is acceptable for your teams; see [`docs/limitations.md`](docs/limitations.md)'s "Cached team membership is effectively public" entry.
+**Enabling this cache makes the frozen teams' membership effectively public.** GitHub Actions cache restore is available to any workflow run in the repository with a cache token, even a read-only one — including a `pull_request` workflow contributed by a fork — and the cache key is derived only from the list of frozen teams, which is public in the checked-in workflow file or easy to guess. Anyone able to open a pull request against the repository can therefore add a step that restores the cache entry and reads every frozen team's full member list. Only add the `push`/`schedule`/`workflow_dispatch` triggers if that exposure is acceptable for your teams; see [`docs/limitations.md`](docs/limitations.md)'s "Cached team membership is effectively public" entry.
 
 ## Enforcing the result with a ruleset
 
@@ -173,7 +195,8 @@ Keep the job name stable. Changing it changes the status-check name and can leav
 
 | Situation | Result |
 | --- | --- |
-| No frozen teams are configured | Pass |
+| No frozen teams are configured (empty `frozen-teams`, or an empty list in DataDog/ci-checks) | Pass |
+| `frozen-teams-source: ci-checks` and the list cannot be read from DataDog/ci-checks (token exchange, outage, missing or invalid file) | Pass, with a warning and a job summary |
 | No participant belongs to a frozen team | Pass |
 | A participant belongs to a frozen team and no configured bypass mechanism is satisfied | Fail |
 | A participant belongs to a frozen team and every configured bypass mechanism is satisfied | Pass |
